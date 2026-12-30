@@ -12,7 +12,10 @@ permissions:
   contents: write
 
 env:
+  # The newest release of the fork, for its library. A tag also takes its headers from there, so
+  # that nothing is published which no released ReShade loads.
   RESHADE: v6.8.0-beta.3
+  HEADERS: ${{ github.ref_type == 'tag' && 'v6.8.0-beta.3' || 'linux-vulkan' }}
 
 jobs:
   build:
@@ -26,7 +29,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git clone -q --depth 1 --branch "$RESHADE" https://github.com/TheForgotten69/reshade "$RUNNER_TEMP/reshade"
+          git clone -q --depth 1 --branch "$HEADERS" https://github.com/TheForgotten69/reshade "$RUNNER_TEMP/reshade"
           git -C "$RUNNER_TEMP/reshade" submodule update -q --init --depth 1 deps/imgui
           gh release download "$RESHADE" -R TheForgotten69/reshade -p '*-x86_64.tar.xz' -O "$RUNNER_TEMP/reshade.tar.xz"
           mkdir "$RUNNER_TEMP/runtime"
