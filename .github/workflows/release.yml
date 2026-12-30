@@ -1,0 +1,72 @@
+name: release
+
+# Builds the add-on against a release of the ReShade fork, tests it, and publishes it for a tag.
+# Arch Linux, because it needs GCC 16, CMake 4.4 and wayland-protocols 1.47.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+env:
+  RESHADE: v6.8.0-beta.3
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - name: Tools
+        run: pacman -Syu --noconfirm --needed base-devel git cmake ninja wayland wayland-protocols zip github-cli
+      - uses: actions/checkout@v6
+      - name: The ReShade it is linked with
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone -q --depth 1 --branch "$RESHADE" https://github.com/TheForgotten69/reshade "$RUNNER_TEMP/reshade"
+          git -C "$RUNNER_TEMP/reshade" submodule update -q --init --depth 1 deps/imgui
+          gh release download "$RESHADE" -R TheForgotten69/reshade -p '*-x86_64.tar.xz' -O "$RUNNER_TEMP/reshade.tar.xz"
+          mkdir "$RUNNER_TEMP/runtime"
+          tar -xf "$RUNNER_TEMP/reshade.tar.xz" -C "$RUNNER_TEMP/runtime" --strip-components=1
+      - name: The Pumbo shader whose names a test checks
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/AdvancedAutoHDR.fx" \
+            "$(sed -nE 's/^- PumboAutoHDR at commit `([0-9a-f]{40})`.*/https:\/\/raw.githubusercontent.com\/Filoppi\/PumboAutoHDR\/\1\/Shaders\/Pumbo\/AdvancedAutoHDR.fx/p' README.md)"
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DRESHADE_SOURCE_DIR="$RUNNER_TEMP/reshade" \
+            -DRESHADE_LIBRARY="$RUNNER_TEMP/runtime/lib/reshade/ReShade64.so" \
+            -DAUTOHDR_PUMBO_FX="$RUNNER_TEMP/AdvancedAutoHDR.fx" \
+            -DCMAKE_MODULE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
+          cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+      - name: Package
+        run: |
+          mkdir -p stage dist
+          strip --strip-unneeded -o stage/vk-AutoHDR.addon64 build/vk-AutoHDR.addon64
+          cp shaders/AutoHDR_UI.fx presets/AutoHDR.ini LICENSE README.md stage/
+          (cd stage && zip -q ../dist/vk-AutoHDR.zip *)
+          cp stage/vk-AutoHDR.addon64 dist/
+      - name: What it needs of the system
+        run: |
+          readelf -d stage/vk-AutoHDR.addon64 | grep NEEDED
+          objdump -T stage/vk-AutoHDR.addon64 | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vk-AutoHDR
+          path: dist/*
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* -R "$GITHUB_REPOSITORY" --verify-tag \
+            --title "vk-AutoHDR ${GITHUB_REF_NAME#v}" --notes-file - <<'NOTES'
+          HDR output for Vulkan apps that only have SDR, for the native Linux build of ReShade.
+
+          `vk-AutoHDR.zip` has the add-on, its effect and its preset; [Parasol](https://github.com/TheForgotten69/Parasol) installs it for you. It also needs PumboAutoHDR's `AdvancedAutoHDR.fx`. See the README for the requirements: HDR works on Wayland only.
+          NOTES
